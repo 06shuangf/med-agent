@@ -8,6 +8,8 @@
   python -m medagent.cli --consult                    # 问诊多轮对话(输入 q 退出)
   python -m medagent.cli --eval [--cases T-M01,T-E01] # 评测集
   python -m medagent.cli --bench [--modes cot,react]  # 推理算法对比实验
+  python -m medagent.cli --demo                       # 离线知识卡检索
+  python -m medagent.cli --check-offline              # 验收离线知识卡检索
 """
 from __future__ import annotations
 
@@ -178,6 +180,51 @@ def cmd_badcase() -> None:
     db.close()
 
 
+def cmd_demo() -> None:
+    from .runtime.database import MedicalDatabase
+    from .knowledge.guidelines import MEDICAL_KB
+
+    db = MedicalDatabase(":memory:")
+    try:
+        db.index_cards(MEDICAL_KB)
+        print("离线演示：内存 SQLite 教学知识卡检索")
+        print(f"索引统计：{json.dumps(db.stats(), ensure_ascii=False)}")
+        print("检索 HbA1c：")
+        for item in db.vector_search("HbA1c", top_k=3):
+            card = item["card"]
+            print(f"  {card['id']} | 主题: {card['topic']} | 来源: {item['source']} | 得分: {item['score']}")
+        print(f"检索 zzzzunrelatedtoken：{db.vector_search('zzzzunrelatedtoken')}")
+    finally:
+        db.close()
+
+
+def cmd_check_offline() -> int:
+    from .runtime.database import MedicalDatabase
+    from .knowledge.guidelines import MEDICAL_KB
+
+    db = MedicalDatabase(":memory:")
+    try:
+        db.index_cards(MEDICAL_KB)
+        stats = db.stats()
+        hits = [(item["card"]["id"], item["source"])
+                for item in db.vector_search("HbA1c", top_k=3)]
+        unrelated = db.vector_search("zzzzunrelatedtoken")
+    finally:
+        db.close()
+
+    cards, dims = stats.get("cards", 0), stats.get("vector_dims", 0)
+    checks = [
+        ("SQLite 教学卡索引", cards > 0 and dims > 0, f"cards={cards}, vector_dims={dims}"),
+        ("HbA1c 命中 MG-ENDO-001", ("MG-ENDO-001", "vector_db") in hits, f"hits={hits}"),
+        ("无关词返回空结果", not unrelated, f"hits={len(unrelated)}"),
+    ]
+    for name, passed, detail in checks:
+        print(f"{'PASS' if passed else 'FAIL'} {name}: {detail}")
+    passed_count = sum(passed for _, passed, _ in checks)
+    print(f"离线检查：{passed_count}/{len(checks)} 项通过")
+    return 0 if passed_count == len(checks) else 1
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="medagent")
     ap.add_argument("task", nargs="?")
@@ -189,10 +236,19 @@ def main() -> None:
     ap.add_argument("--eval", action="store_true")
     ap.add_argument("--bench", action="store_true")
     ap.add_argument("--badcase", action="store_true", help="轨迹库 badcase 报表")
+    ap.add_argument("--demo", action="store_true", help="离线 SQLite 知识卡检索演示")
+    ap.add_argument("--check-offline", action="store_true", help="验收离线 SQLite 知识卡检索")
     ap.add_argument("--cases")
     ap.add_argument("--modes")
     ap.add_argument("--trace", action="store_true")
     args = ap.parse_args()
+
+    if args.check_offline:
+        raise SystemExit(cmd_check_offline())
+
+    if args.demo:
+        cmd_demo()
+        return
 
     if args.eval:
         cmd_eval(args.cases)
